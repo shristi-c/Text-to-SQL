@@ -1,7 +1,7 @@
 
 /* eslint-disable no-undef */
 /* eslint-disable no-unused-vars */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   BarChart,
   Bar,
@@ -154,6 +154,15 @@ function App() {
   const domain = selectedDomain ? domains[selectedDomain] : null;
   const chartType = getChartType(data);
 
+  useEffect(() => {
+    if (!selectedDomain) return;
+
+    document.getElementById("query-section")?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+  }, [selectedDomain]);
+
   // Load query history from backend
   const loadHistory = async () => {
     setHistoryLoading(true);
@@ -161,10 +170,16 @@ function App() {
     try {
       const response = await fetch(`${API_BASE_URL}/history?limit=20`);
 
+      if (!response.ok) {
+        throw new Error(`History request failed (${response.status}).`);
+      }
+
       const result = await response.json();
 
       if (result.success) {
         setHistory(result.history || []);
+      } else {
+        throw new Error("History request returned an unsuccessful response.");
       }
     } catch (err) {
       console.error("Could not load query history:", err);
@@ -434,7 +449,6 @@ function App() {
             <span>Natural language database intelligence.</span>
           </div>
 
-          <span>BE IT Final Year Project</span>
         </footer>
       </div>
     );
@@ -624,7 +638,7 @@ function App() {
             QUERY WORKSPACE
             ========================= */}
 
-        <section className="query-section">
+        <section className="query-section" id="query-section">
           <div className="query-heading">
             <div>
               <p className="eyebrow">NATURAL LANGUAGE QUERY</p>

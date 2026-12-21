@@ -555,6 +555,7 @@ a {
 
 .query-section {
   padding: 110px 7% 70px;
+  scroll-margin-top: 24px;
 }
 
 .query-heading {
@@ -1146,9 +1147,14 @@ td {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: 16px;
+  align-items: start;
 }
 
 .schema-table-card {
+  width: 100%;
+  min-width: 0;
+  height: fit-content;
+  align-self: start;
   border: 1px solid #cfc8bc;
   background: #f5f1e9;
   transition:
