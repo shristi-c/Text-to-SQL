@@ -1,3 +1,4 @@
+import logging
 import time
 
 from backend.app.database import save_query_history
@@ -18,11 +19,24 @@ ALLOWED_DOMAINS = {
     "airline",
 }
 
+logger = logging.getLogger(__name__)
+
+
+def _save_history_without_masking_answer(**entry):
+    try:
+        save_query_history(**entry)
+    except Exception:
+        # Query history is secondary to returning a valid answer. In
+        # particular, a history schema issue must not trigger SQL correction.
+        logger.exception("Could not save query history")
+
 
 def process_question(
     question: str,
     domain: str,
     session_id: str = None,
+    dataset_id: str = None,
+    owner_id: str = None,
 ):
     if not question or not question.strip():
         return {
@@ -30,9 +44,27 @@ def process_question(
             "error": "Question cannot be empty.",
         }
 
+    request_started = time.perf_counter()
     domain = domain.lower().strip()
+    selected_schema = None
+    allowed_schemas = None
 
-    if domain not in ALLOWED_DOMAINS:
+    if dataset_id:
+        from backend.app.dataset_service import dataset_schema, get_dataset
+
+        dataset = get_dataset(dataset_id, owner_id=owner_id)
+        if not dataset:
+            return {
+                "success": False,
+                "question": question,
+                "domain": domain,
+                "error": "Selected dataset was not found.",
+            }
+        domain = dataset_id
+        selected_schema = dataset_schema(dataset)
+        allowed_schemas = {dataset["schema_name"]}
+
+    if not dataset_id and domain not in ALLOWED_DOMAINS:
         return {
             "success": False,
             "question": question,
@@ -50,12 +82,21 @@ def process_question(
     )
 
     # STEP 2: Generate SQL
+    generation_started = time.perf_counter()
     try:
-        sql = generate_sql(
-            question=question,
-            domain=domain,
-            conversation_context=conversation_context,
-        )
+        if selected_schema is None:
+            sql = generate_sql(
+                question=question,
+                domain=domain,
+                conversation_context=conversation_context,
+            )
+        else:
+            sql = generate_sql(
+                question=question,
+                domain=domain,
+                conversation_context=conversation_context,
+                schema_override=selected_schema,
+            )
     except Exception as e:
         return {
             "success": False,
@@ -63,18 +104,40 @@ def process_question(
             "domain": domain,
             "error": f"SQL generation failed: {str(e)}",
         }
+    generation_time_ms = (time.perf_counter() - generation_started) * 1000
 
     # STEP 3: Validate generated SQL
-    validation = validate_sql(sql)
+    validation = validate_sql(sql, allowed_schemas=allowed_schemas)
 
     if not validation["valid"]:
-        return {
-            "success": False,
-            "question": question,
-            "domain": domain,
-            "sql": sql,
-            "error": validation["reason"],
-        }
+        rejected_sql = sql
+        try:
+            correction_arguments = {
+                "question": question,
+                "domain": domain,
+                "failed_sql": sql,
+                "error_message": f"Safety validation rejected the SQL: {validation['reason']}",
+            }
+            if selected_schema is not None:
+                correction_arguments["schema_override"] = selected_schema
+            sql = correct_sql(**correction_arguments)
+            validation = validate_sql(sql, allowed_schemas=allowed_schemas)
+        except Exception:
+            logger.exception("Could not repair SQL rejected by safety validation")
+            return {
+                "success": False,
+                "question": question,
+                "domain": domain,
+                "error": "The generated SQL tried to access database metadata outside the selected data. Please rephrase the question and try again.",
+            }
+        if not validation["valid"]:
+            return {
+                "success": False,
+                "question": question,
+                "domain": domain,
+                "error": "The generated SQL did not pass the read-only query safety checks. Please rephrase the question and try again.",
+                "original_sql": rejected_sql,
+            }
 
     # STEP 4: Execute SQL
     try:
@@ -92,7 +155,7 @@ def process_question(
         )
 
         # Save permanent query history
-        save_query_history(
+        _save_history_without_masking_answer(
             question=question,
             domain=domain,
             sql=sql,
@@ -109,6 +172,14 @@ def process_question(
             sql=sql,
             result=result,
             domain=domain,
+        )
+
+        logger.info(
+            "query_timing dataset=%s generation_ms=%.1f sql_ms=%.1f total_ms=%.1f corrected=false",
+            bool(dataset_id),
+            generation_time_ms,
+            execution_time_ms,
+            (time.perf_counter() - request_started) * 1000,
         )
 
         return {
@@ -128,12 +199,15 @@ def process_question(
         original_error_message = str(original_error)
 
         try:
-            corrected_sql = correct_sql(
-                question=question,
-                domain=domain,
-                failed_sql=sql,
-                error_message=original_error_message,
-            )
+            correction_arguments = {
+                "question": question,
+                "domain": domain,
+                "failed_sql": sql,
+                "error_message": original_error_message,
+            }
+            if selected_schema is not None:
+                correction_arguments["schema_override"] = selected_schema
+            corrected_sql = correct_sql(**correction_arguments)
         except Exception as correction_error:
             return {
                 "success": False,
@@ -150,7 +224,8 @@ def process_question(
 
         # STEP 6: Validate corrected SQL
         corrected_validation = validate_sql(
-            corrected_sql
+            corrected_sql,
+            allowed_schemas=allowed_schemas,
         )
 
         if not corrected_validation["valid"]:
@@ -185,7 +260,7 @@ def process_question(
             )
 
             # Save corrected query to permanent history
-            save_query_history(
+            _save_history_without_masking_answer(
                 question=question,
                 domain=domain,
                 sql=corrected_sql,
@@ -205,6 +280,14 @@ def process_question(
                 sql=corrected_sql,
                 result=corrected_result,
                 domain=domain,
+            )
+
+            logger.info(
+                "query_timing dataset=%s generation_ms=%.1f sql_ms=%.1f total_ms=%.1f corrected=true",
+                bool(dataset_id),
+                generation_time_ms,
+                corrected_execution_time_ms,
+                (time.perf_counter() - request_started) * 1000,
             )
 
             return {

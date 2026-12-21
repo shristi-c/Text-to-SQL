@@ -1,5 +1,6 @@
 
 import os
+import json
 
 from dotenv import load_dotenv
 from groq import Groq
@@ -22,6 +23,40 @@ if not api_key:
 
 
 client = Groq(api_key=api_key)
+
+
+def request_sql_completion(prompt):
+    options = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0,
+        "max_completion_tokens": 2048,
+    }
+    # GPT-OSS defaults to high reasoning effort. SQL generation and repair
+    # need only low effort, which avoids spending time on an oversized chain.
+    if model.startswith("openai/gpt-oss-"):
+        options["reasoning_effort"] = "low"
+    response = client.chat.completions.create(**options)
+    return response.choices[0].message.content.strip()
+
+
+def _format_result_context(result):
+    """Keep follow-up context useful without resending up to 100 full rows."""
+    if not isinstance(result, dict):
+        return str(result)[:4500]
+    columns = result.get("columns", [])[:12]
+    rows = result.get("rows", [])[:5]
+    sample_rows = []
+    for row in rows:
+        values = row[:len(columns)] if isinstance(row, (list, tuple)) else [row]
+        sample_rows.append([str(value)[:160] if value is not None else None for value in values])
+    return json.dumps({
+        "columns": columns,
+        "sample_rows": sample_rows,
+        "row_count": result.get("row_count", len(result.get("rows", []))),
+        "sample_truncated": len(result.get("rows", [])) > len(sample_rows)
+            or len(result.get("columns", [])) > len(columns),
+    }, ensure_ascii=False, default=str)[:4500]
 
 
 def format_schema(schema):
@@ -64,8 +99,9 @@ def generate_sql(
     question: str,
     domain: str,
     conversation_context=None,
+    schema_override=None,
 ):
-    schema = get_domain_schema(domain)
+    schema = schema_override or get_domain_schema(domain)
 
     schema_text = format_schema(schema)
 
@@ -99,7 +135,7 @@ PREVIOUS SQL:
         if previous_result:
             context_text += f"""
 PREVIOUS QUERY RESULT:
-{previous_result}
+{_format_result_context(previous_result)}
 """
 
     prompt = f"""
@@ -127,6 +163,9 @@ RULES:
 - Do not generate INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, TRUNCATE, GRANT, REVOKE, EXECUTE, or CALL.
 - Use only tables and columns that exist in the provided schema.
 - Always use the correct schema-qualified table name.
+- Never query information_schema, pg_catalog, or any other system catalog.
+- For uploaded datasets, use only the explicitly provided dataset schema.
+- If the question asks about columns, use the schema shown above; do not inspect database metadata.
 - Use the provided relationship information when joins are required.
 - Do not invent tables or columns.
 - Do not use markdown code fences.
@@ -137,18 +176,5 @@ CURRENT USER QUESTION:
 {question}
 """
 
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {
-                "role": "user",
-                "content": prompt,
-            }
-        ],
-        temperature=0,
-    )
-
-    sql = response.choices[0].message.content.strip()
-
-    return sql
+    return request_sql_completion(prompt)
 

@@ -1,5 +1,6 @@
 import os
 import json
+from threading import Lock
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
@@ -29,6 +30,61 @@ SessionLocal = sessionmaker(
     bind=engine,
 )
 
+_query_history_schema_lock = Lock()
+_query_history_schema_ready = False
+
+
+def _ensure_query_history_domain_can_store_dataset_ids():
+    """Widen the legacy domain column for UUID dataset identifiers.
+
+    Older deployments created this column as VARCHAR(20), which is enough for
+    the built-in domain names but too short for uploaded dataset UUIDs.
+    Widening to TEXT preserves existing rows and is safe to run repeatedly.
+    """
+    global _query_history_schema_ready
+    if _query_history_schema_ready:
+        return
+    with _query_history_schema_lock:
+        if _query_history_schema_ready:
+            return
+        with engine.begin() as connection:
+            connection.execute(text("SELECT pg_advisory_xact_lock(8675309, 1)"))
+            column_type = connection.execute(text("""
+                SELECT data_type
+                FROM information_schema.columns
+                WHERE table_schema = 'app'
+                  AND table_name = 'query_history'
+                  AND column_name = 'domain'
+            """)).scalar_one_or_none()
+            if column_type and column_type != "text":
+                connection.execute(text("""
+                    ALTER TABLE app.query_history
+                    ALTER COLUMN domain TYPE TEXT
+                """))
+
+            constraint_definition = connection.execute(text("""
+                SELECT pg_get_constraintdef(oid)
+                FROM pg_constraint
+                WHERE conrelid = 'app.query_history'::regclass
+                  AND conname = 'query_history_domain_check'
+            """)).scalar_one_or_none()
+            if constraint_definition and "~*" not in constraint_definition:
+                connection.execute(text("""
+                    ALTER TABLE app.query_history
+                    DROP CONSTRAINT query_history_domain_check
+                """))
+                constraint_definition = None
+            if not constraint_definition:
+                connection.execute(text("""
+                    ALTER TABLE app.query_history
+                    ADD CONSTRAINT query_history_domain_check
+                    CHECK (
+                        domain IN ('it', 'retail', 'airline')
+                        OR domain ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                    )
+                """))
+        _query_history_schema_ready = True
+
 
 def get_db():
     db = SessionLocal()
@@ -51,6 +107,7 @@ def save_query_history(
     original_error=None,
     corrected=False,
 ):
+    _ensure_query_history_domain_can_store_dataset_ids()
     with engine.begin() as connection:
         connection.execute(
             text("""
@@ -94,7 +151,7 @@ def save_query_history(
         )
 
 
-def get_query_history(limit=50):
+def get_query_history(limit=50, domain=None):
     with engine.connect() as connection:
         result = connection.execute(
             text("""
@@ -112,11 +169,16 @@ def get_query_history(limit=50):
                     corrected,
                     created_at
                 FROM app.query_history
+                WHERE (
+                    (CAST(:domain AS TEXT) IS NULL AND domain IN ('it', 'retail', 'airline'))
+                    OR domain = :domain
+                )
                 ORDER BY created_at DESC
                 LIMIT :limit
             """),
             {
                 "limit": limit,
+                "domain": domain,
             },
         )
 

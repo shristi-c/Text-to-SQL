@@ -23,7 +23,7 @@ ALLOWED_SCHEMAS = {
 }
 
 
-def validate_sql(sql: str):
+def validate_sql(sql: str, allowed_schemas=None):
     if not sql or not sql.strip():
         return {
             "valid": False,
@@ -78,14 +78,41 @@ def validate_sql(sql: str):
         re.IGNORECASE,
     )
 
+    permitted_schemas = (
+        {item.lower() for item in allowed_schemas}
+        if allowed_schemas is not None
+        else ALLOWED_SCHEMAS
+    )
+
     for _, schema_name, table_name in schema_references:
-        if schema_name.lower() not in ALLOWED_SCHEMAS:
+        if schema_name.lower() not in permitted_schemas:
             return {
                 "valid": False,
                 "reason": (
                     f"Schema '{schema_name}' is not allowed."
                 ),
             }
+
+    if allowed_schemas is not None:
+        ctes = {
+            item.lower()
+            for item in re.findall(
+                r"(?:\bWITH\s+|,\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s+AS\s*\(",
+                sql,
+                re.IGNORECASE,
+            )
+        }
+        table_references = re.findall(
+            r"\b(?:FROM|JOIN)\s+([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*))?",
+            sql,
+            re.IGNORECASE,
+        )
+        for first, second in table_references:
+            if not second and first.lower() not in ctes:
+                return {
+                    "valid": False,
+                    "reason": "Uploaded dataset queries must use the selected dataset's schema-qualified tables.",
+                }
 
     return {
         "valid": True,

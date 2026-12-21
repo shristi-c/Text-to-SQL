@@ -1,24 +1,5 @@
-import os
-
-from dotenv import load_dotenv
-from groq import Groq
-
 from backend.app.schema_service import get_domain_schema
-from backend.app.llm_service import format_schema
-
-
-load_dotenv("backend/.env")
-
-
-api_key = os.getenv("GROQ_API_KEY")
-model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
-
-
-if not api_key:
-    raise RuntimeError("GROQ_API_KEY is not set")
-
-
-client = Groq(api_key=api_key)
+from backend.app.llm_service import format_schema, request_sql_completion
 
 
 def correct_sql(
@@ -26,8 +7,9 @@ def correct_sql(
     domain: str,
     failed_sql: str,
     error_message: str,
+    schema_override=None,
 ):
-    schema = get_domain_schema(domain)
+    schema = schema_override or get_domain_schema(domain)
     schema_text = format_schema(schema)
 
     prompt = f"""
@@ -58,6 +40,8 @@ RULES:
 - Do not generate INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, TRUNCATE, GRANT, REVOKE, EXECUTE, or CALL.
 - Use only tables and columns that exist in the provided schema.
 - Always use the correct schema-qualified table names.
+- Never query information_schema, pg_catalog, or any other system catalog.
+- For uploaded datasets, use only the explicitly provided dataset schema.
 - Do not invent tables or columns.
 - Fix the SQL based on the database error.
 - Do not use markdown code fences.
@@ -68,17 +52,4 @@ USER QUESTION:
 {question}
 """
 
-    response = client.chat.completions.create(
-        model=model,
-        messages=[
-            {
-                "role": "user",
-                "content": prompt,
-            }
-        ],
-        temperature=0,
-    )
-
-    corrected_sql = response.choices[0].message.content.strip()
-
-    return corrected_sql
+    return request_sql_completion(prompt)
