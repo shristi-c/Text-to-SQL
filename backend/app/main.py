@@ -20,6 +20,9 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "https://text-to-sql-liart.vercel.app",
+        "https://text-to-sql-loginshristi-6476.vercel.app",
+        "https://text-to-sql-git-main-loginshristi-6476.vercel.app",
     ],
     allow_credentials=True,
     allow_methods=["*"],
