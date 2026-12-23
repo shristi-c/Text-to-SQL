@@ -41,7 +41,13 @@ app.add_middleware(
         "https://text-to-sql-loginshristi-6476.vercel.app",
         "https://text-to-sql-git-main-loginshristi-6476.vercel.app",
     ],
-    allow_origin_regex=r"https://text-to-sql(?:-[a-z0-9-]+)*\.vercel\.app",
+    # Vercel's generated deployment URLs use the short project slug `text-to`
+    # (for example, text-to-<hash>-loginshristi-6476.vercel.app), while branch
+    # aliases use `text-to-sql-*`. Permit both URL families for this project.
+    allow_origin_regex=(
+        r"https://(?:text-to-sql(?:-[a-z0-9-]+)?|"
+        r"text-to-[a-z0-9]+-loginshristi-6476)\.vercel\.app"
+    ),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -62,7 +68,11 @@ def validate_origin(request: Request):
         "https://text-to-sql-git-main-loginshristi-6476.vercel.app",
         "https://text-to-sql-loginshristi-6476.vercel.app",
     }
-    if origin and origin not in allowed and not re.fullmatch(r"https://text-to-sql(?:-[a-z0-9-]+)*\.vercel\.app", origin):
+    vercel_project_origin = (
+        r"https://(?:text-to-sql(?:-[a-z0-9-]+)?|"
+        r"text-to-[a-z0-9]+-loginshristi-6476)\.vercel\.app"
+    )
+    if origin and origin not in allowed and not re.fullmatch(vercel_project_origin, origin):
         raise HTTPException(status_code=403, detail="This app origin is not allowed.")
 
 
