@@ -168,7 +168,6 @@ function App() {
   const [dashboardConfig, setDashboardConfig] = useState(null);
   const [dashboardLoading, setDashboardLoading] = useState(false);
   const [authUser, setAuthUser] = useState(null);
-  const [authReady, setAuthReady] = useState(false);
   const [authMode, setAuthMode] = useState("login");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
@@ -201,15 +200,19 @@ function App() {
   const chartType = getChartType(data);
 
   useEffect(() => {
-    if (backendHealthy !== true) return;
+    // Restore the session independently of the general health indicator.
+    // Retry when the API recovers, while keeping the upload sign-in form visible.
+    if (backendHealthy === false) return;
     let mounted = true;
-    apiFetch(`${API_BASE_URL}/auth/me`).then(async (response) => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    apiFetch(`${API_BASE_URL}/auth/me`, { signal: controller.signal }).then(async (response) => {
       if (mounted && response.ok) {
         const result = await response.json();
         if (mounted) setAuthUser(result.user);
       }
-    }).catch(() => {}).finally(() => { if (mounted) setAuthReady(true); });
-    return () => { mounted = false; };
+    }).catch(() => {}).finally(() => window.clearTimeout(timeout));
+    return () => { mounted = false; window.clearTimeout(timeout); controller.abort(); };
   }, [backendHealthy]);
 
   useEffect(() => {
@@ -608,11 +611,12 @@ function App() {
               </div>
               <p>Upload common spreadsheets, data files, or SQLite databases. Each upload is private to your account.</p>
             </div>
-            {!authReady ? <div className="datasets-empty">{backendHealthy === false ? "The API is temporarily unavailable. Reconnecting automatically..." : backendHealthy === null ? "Connecting to the API. This may take a minute after inactivity..." : "Checking your account..."}</div> : !authUser ? (
+            {!authUser ? (
               <form className="dataset-upload-form auth-form" onSubmit={submitAuth}>
                 <div className="auth-intro">
                   <h3>{authMode === "login" ? "Welcome back" : "Create your account"}</h3>
                   <p>{authMode === "login" ? "Sign in to upload and manage your private datasets." : "Create a free account to keep your uploaded datasets private."}</p>
+                  {backendHealthy !== true && <p className="auth-hint">{backendHealthy === false ? "The API is reconnecting. Sign-in may take a moment." : "Connecting to the API. Sign-in may take a moment."}</p>}
                 </div>
                 <div className="auth-mode-switch" role="group" aria-label="Choose account action">
                   <button type="button" className={authMode === "login" ? "active" : ""} aria-pressed={authMode === "login"} onClick={() => { setAuthMode("login"); setAuthError(""); }}>Sign in</button>
