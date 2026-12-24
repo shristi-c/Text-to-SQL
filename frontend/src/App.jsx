@@ -201,25 +201,45 @@ function App() {
   const chartType = getChartType(data);
 
   useEffect(() => {
+    if (backendHealthy !== true) return;
+    let mounted = true;
     apiFetch(`${API_BASE_URL}/auth/me`).then(async (response) => {
-      if (response.ok) setAuthUser((await response.json()).user);
-    }).catch(() => {}).finally(() => setAuthReady(true));
-  }, []);
+      if (mounted && response.ok) {
+        const result = await response.json();
+        if (mounted) setAuthUser(result.user);
+      }
+    }).catch(() => {}).finally(() => { if (mounted) setAuthReady(true); });
+    return () => { mounted = false; };
+  }, [backendHealthy]);
 
   useEffect(() => {
     let mounted = true;
+    let timer;
+    let controller;
+    let failures = 0;
     const checkHealth = async () => {
+      controller = new AbortController();
+      // A free Render service can take about a minute to start after idling.
+      const timeout = window.setTimeout(() => controller.abort(), 75000);
       try {
-        const response = await apiFetch(`${API_BASE_URL}/health`);
+        const response = await apiFetch(`${API_BASE_URL}/health`, { signal: controller.signal, cache: "no-store" });
         const result = response.ok ? await response.json() : null;
-        if (mounted) setBackendHealthy(result?.status === "healthy");
+        if (result?.status !== "healthy") throw new Error("API is not ready");
+        failures = 0;
+        if (mounted) setBackendHealthy(true);
       } catch {
-        if (mounted) setBackendHealthy(false);
+        failures += 1;
+        if (mounted) setBackendHealthy(failures >= 3 ? false : null);
+      } finally {
+        window.clearTimeout(timeout);
+        if (mounted) {
+          const delay = failures === 0 ? 30000 : [2000, 5000, 10000, 30000][Math.min(failures - 1, 3)];
+          timer = window.setTimeout(checkHealth, delay);
+        }
       }
     };
     void checkHealth();
-    const timer = window.setInterval(checkHealth, 30000);
-    return () => { mounted = false; window.clearInterval(timer); };
+    return () => { mounted = false; window.clearTimeout(timer); controller?.abort(); };
   }, []);
 
   useEffect(() => {
@@ -294,7 +314,9 @@ function App() {
       setAuthUser(result.user);
       setAuthPassword("");
       await loadDatasets(result.user);
-    } catch (err) { setAuthError(err.message); }
+    } catch (err) {
+      setAuthError(err instanceof TypeError ? "The API could not be reached. Please wait for it to reconnect and try again." : err.message);
+    }
     finally { setAuthLoading(false); }
   };
 
@@ -541,7 +563,7 @@ function App() {
           </div>
 
           <div className="nav-status">
-            {backendHealthy === null ? "Checking API..." : backendHealthy ? <><span className="status-dot"></span>API connected</> : "API unavailable"}
+            {backendHealthy === null ? "Connecting to API..." : backendHealthy ? <><span className="status-dot"></span>API connected</> : "API unavailable · retrying"}
             {authUser && <><span>{authUser.email}</span><button className="history-refresh" type="button" onClick={signOut}>SIGN OUT</button></>}
           </div>
         </nav>
@@ -586,7 +608,7 @@ function App() {
               </div>
               <p>Upload common spreadsheets, data files, or SQLite databases. Each upload is private to your account.</p>
             </div>
-            {!authReady ? <div className="datasets-empty">Checking your account...</div> : !authUser ? (
+            {!authReady ? <div className="datasets-empty">{backendHealthy === false ? "The API is temporarily unavailable. Reconnecting automatically..." : backendHealthy === null ? "Connecting to the API. This may take a minute after inactivity..." : "Checking your account..."}</div> : !authUser ? (
               <form className="dataset-upload-form auth-form" onSubmit={submitAuth}>
                 <div className="auth-intro">
                   <h3>{authMode === "login" ? "Welcome back" : "Create your account"}</h3>
@@ -765,7 +787,7 @@ function App() {
           ← All Domains
         </button>
 
-        <div className="nav-status">{backendHealthy === null ? "Checking API..." : backendHealthy ? <><span className="status-dot"></span>API connected</> : "API unavailable"}</div>
+        <div className="nav-status">{backendHealthy === null ? "Connecting to API..." : backendHealthy ? <><span className="status-dot"></span>API connected</> : "API unavailable · retrying"}</div>
       </nav>
 
       <main>
